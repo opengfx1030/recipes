@@ -10,8 +10,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Syntax
-        run: |
-          bash -n serve.sh check.sh engines/*.sh lib/*/*.env
-          find recipes -name '*.env' -print0 | xargs -0 -n1 bash -n
+        run: bash -n serve.sh check.sh engines/*.sh
       - name: Resolve every recipe
         run: bash check.sh

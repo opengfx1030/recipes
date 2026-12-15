@@ -17,11 +17,19 @@ MODEL=/ckpt ./serve.sh RECIPE=... MODE=docker IMAGE=ghcr.io/...
 The **Recipe** column is the link and the unique bare recipe name:
 `./serve.sh RECIPE=<name> MODEL=...` works, or click for the full `.env` path.
 
+Each recipe is two files beside each other:
+- `<name>.env`: flat `KEY=VALUE` runtime manifest (environment, `HOST`, `PORT`,
+  `TP`, `PP`, `CARDS`/`GPUS`, launcher keys). No shell syntax.
+- `<name>.yaml` for vllm-rdna and radiance, or `<name>.args` for hix2: the
+  engine's own config/arguments. `.yaml` files are passed to the engine with
+  `--config`; `.args` is one CLI argument per line. `${KEY}` placeholders are
+  filled from the manifest/caller environment.
+
 `MODEL` is required (`GGUF_DIR` too for GGUF). Bare binaries: vllm-rdna uses
 `VENV` + `VLLM_TREE`; radiance uses `RADIANCE_BIN` / `RADIANCE_TREE` / PATH;
-hix2 uses `HIX2_BIN` / `HIX2_TREE` / PATH. Trailing `KEY=value` overrides the
-caller env, the recipe and `lib/<engine>/`. `PRINT=1` prints the plan;
-`DOCKER_ARGS` adds docker flags.
+hix2 uses `HIX2_BIN` / `HIX2_TREE` / PATH. Trailing `KEY=value` and the caller
+environment override manifest keys and template placeholders. `PRINT=1` prints
+the plan and rendered config; `DOCKER_ARGS` adds docker flags.
 
 Docs: [radiance GUIDE](https://github.com/opengfx1030/radiance/blob/gfx1030/docs/GUIDE.md) ·
 [hix2 MANUAL](https://github.com/BlivionIaG/hix2/blob/main/docs/MANUAL.md) ·
@@ -160,12 +168,11 @@ Docs: [radiance GUIDE](https://github.com/opengfx1030/radiance/blob/gfx1030/docs
 
 ## Notes
 
-- Common keys: `MODEL`, `SERVED_NAME`, `HOST`, `PORT`, `TP`, `MAXLEN`, `SEQS`,
-  `MAXBAT`, `KV_DTYPE`, `GMEM`, `EXTRA_ARGS`, `DOCKER_ARGS`. Engine-specific
-  keys follow the launcher/config names (radiance also `CARDS`, `EXTRA_YAML`,
-  `CHECK=1`; hix2 also `GPUS`, `SPECULATOR`).
+- Runtime keys live in `<name>.env` (`MODEL`, `HOST`, `PORT`, `TP`, `PP`,
+  `CARDS`/`GPUS`, `PLE`, env vars). Model arguments live in `<name>.yaml`
+  (vllm-rdna `--config`, radiance `--config`) or `<name>.args` (hix2).
 - Cards: vllm-rdna `HIP_VISIBLE_DEVICES`/`GPUIDS`/`PCI_BUSES`; radiance `CARDS`;
   hix2 `GPUS` (hix2's own index list, not a HIP filter).
-- Docker mounts local `MODEL` read-only and passes `/dev/kfd`, `/dev/dri`,
-  video/render groups, seccomp unconfined, host networking.
+- Docker mounts local `MODEL` read-only, the rendered engine config, and passes
+  `/dev/kfd`, `/dev/dri`, video/render groups, seccomp unconfined, host networking.
 - Check: `./check.sh` (all recipes, both modes, precedence and isolation).

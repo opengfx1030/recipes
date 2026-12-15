@@ -1,0 +1,14 @@
+served-model-name: "${SERVED_NAME}"
+host: "${HOST}"
+port: ${PORT}
+tensor-parallel-size: ${TP}
+dtype: "float16"
+max-model-len: "760000"
+max-num-seqs: "8"
+max-num-batched-tokens: "1024"
+gpu-memory-utilization: "0.92"
+compilation-config: "{\"cudagraph_mode\":\"FULL_AND_PIECEWISE\"}"
+speculative-config: "{\"method\":\"dspark\",\"num_speculative_tokens\":7,\"num_speculative_tokens_per_batch_size\":[[1,2,2],[3,8,0]]}"
+enable-prefix-caching: true
+enable-prompt-tokens-details: true
+language-model-only: true

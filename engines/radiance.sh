@@ -1,92 +1,8 @@
 #!/usr/bin/env bash
-# radiance engine adapter: renders a radiance.yaml from the recipe keys and
-# builds the `radiance --config` command (bare or container).
+# radiance engine adapter: renders the recipe's native radiance.yaml and runs
+# `radiance --config <rendered>` (bare or container).
 
 ENGINE_DEFAULT_IMAGE=${LOCK_IMAGE:-ghcr.io/opengfx1030/radiance:gfx1030}
-
-yaml_quote() {
-    local s=$1
-    s=${s//\\/\\\\}
-    s=${s//\"/\\\"}
-    printf '"%s"' "$s"
-}
-
-yaml_bool() {
-    local key=$1 value=${!1:-}
-    [[ -z $value ]] && return 1
-    case ${value,,} in
-        1 | true | on | yes) printf 'true' ;;
-        0 | false | off | no) printf 'false' ;;
-        *) die "$key must be a boolean (1/0/true/false), got '$value'" ;;
-    esac
-}
-
-render_radiance_yaml() {
-    printf 'server:\n'
-    printf '  host: %s\n' "$(yaml_quote "$HOST")"
-    printf '  port: %s\n' "$PORT"
-    [[ -n ${SERVER_LOG:-} ]] && printf '  log: %s\n' "$(yaml_quote "$SERVER_LOG")"
-    [[ -n ${KERNELS:-} ]] && printf '  kernels: %s\n' "$(yaml_quote "$KERNELS")"
-    [[ -n ${DOWNLOAD_DIR:-} ]] && printf '  download-dir: %s\n' "$(yaml_quote "$DOWNLOAD_DIR")"
-    [[ -n ${API_KEY_ENV:-} ]] && printf '  api-key-env: %s\n' "$(yaml_quote "$API_KEY_ENV")"
-
-    if [[ -n ${CARDS:-} ]]; then
-        local cards="" c
-        for c in ${CARDS//,/ }; do cards+="${cards:+, }$c"; done
-        printf 'cards: [%s]\n' "$cards"
-    fi
-
-    if [[ -n ${HOST_MIB:-} || -n ${GPU_HEADROOM_MIB:-} || -n ${GPU_MEMORY_MIB:-} || \
-        -n ${HOST_HEADROOM_MIB:-} || -n ${QUEUE_RESERVE:-} || -n ${PINNED_NUMA_NODE:-} ]]; then
-        printf 'memory:\n'
-        [[ -n ${HOST_MIB:-} ]] && printf '  host-mib: %s\n' "$HOST_MIB"
-        [[ -n ${GPU_HEADROOM_MIB:-} ]] && printf '  gpu-headroom-mib: %s\n' "$GPU_HEADROOM_MIB"
-        [[ -n ${GPU_MEMORY_MIB:-} ]] && printf '  gpu-memory-mib: %s\n' "$GPU_MEMORY_MIB"
-        [[ -n ${HOST_HEADROOM_MIB:-} ]] && printf '  host-headroom-mib: %s\n' "$HOST_HEADROOM_MIB"
-        [[ -n ${QUEUE_RESERVE:-} ]] && printf '  queue-reserve: %s\n' "$QUEUE_RESERVE"
-        [[ -n ${PINNED_NUMA_NODE:-} ]] && printf '  pinned-numa-node: %s\n' "$PINNED_NUMA_NODE"
-    fi
-
-    if [[ -n ${MAX_IN_FLIGHT:-} || -n ${SWAP_HOLD:-} || -n ${LOAD_TIMEOUT:-} || \
-        -n ${DRAIN_TIMEOUT:-} || -n ${WARM_UP:-} ]]; then
-        printf 'scheduler:\n'
-        [[ -n ${MAX_IN_FLIGHT:-} ]] && printf '  max-in-flight: %s\n' "$MAX_IN_FLIGHT"
-        [[ -n ${SWAP_HOLD:-} ]] && printf '  swap-hold: %s\n' "$SWAP_HOLD"
-        [[ -n ${LOAD_TIMEOUT:-} ]] && printf '  load-timeout: %s\n' "$LOAD_TIMEOUT"
-        [[ -n ${DRAIN_TIMEOUT:-} ]] && printf '  drain-timeout: %s\n' "$DRAIN_TIMEOUT"
-        [[ -n ${WARM_UP:-} ]] && printf '  warm-up: %s\n' "$(yaml_bool WARM_UP)"
-    fi
-
-    printf 'models:\n'
-    printf '  %s:\n' "$SERVED_NAME"
-    printf '    model: %s\n' "$(yaml_quote "$MODEL")"
-    printf '    tp: %s\n' "$TP"
-    [[ -n ${MAXLEN:-} ]] && printf '    max-model-len: %s\n' "$MAXLEN"
-    [[ -n ${SEQS:-} ]] && printf '    max-num-seqs: %s\n' "$SEQS"
-    [[ -n ${MAXBAT:-} ]] && printf '    max-num-batched-tokens: %s\n' "$MAXBAT"
-    [[ -n ${KV_DTYPE:-} ]] && printf '    kv-cache-dtype: %s\n' "$KV_DTYPE"
-    [[ -n ${STATE_DTYPE:-} ]] && printf '    state-cache-dtype: %s\n' "$STATE_DTYPE"
-    [[ -n ${CHECKPOINT_DTYPE:-} ]] && printf '    checkpoint-dtype: %s\n' "$CHECKPOINT_DTYPE"
-    [[ -n ${TP_WIRE:-} ]] && printf '    tp-wire: %s\n' "$TP_WIRE"
-    [[ -n ${PLACEMENT:-} ]] && printf '    placement: %s\n' "$PLACEMENT"
-    [[ -n ${HOST_POOL_MIB:-} ]] && printf '    host-pool-mib: %s\n' "$HOST_POOL_MIB"
-    [[ -n ${VISION_TOWER:-} ]] && printf '    vision-tower-placement: %s\n' "$VISION_TOWER"
-    [[ -n ${NUM_SPEC:-} ]] && printf '    num-speculative-tokens: %s\n' "$NUM_SPEC"
-    [[ -n ${DRAFT_WINDOW:-} ]] && printf '    draft-window: %s\n' "$DRAFT_WINDOW"
-    [[ -n ${DRAFT_COUPLING:-} ]] && printf '    draft-coupling: %s\n' "$(yaml_bool DRAFT_COUPLING)"
-    [[ -n ${DRAFT_DEPTH_LAWLESS:-} ]] && printf '    draft-depth-lawless: %s\n' "$DRAFT_DEPTH_LAWLESS"
-    [[ -n ${SPEC_NGRAM:-} ]] && printf '    spec-ngram: %s\n' "$SPEC_NGRAM"
-    [[ -n ${SPEC_NGRAM_MAX:-} ]] && printf '    spec-ngram-max: %s\n' "$SPEC_NGRAM_MAX"
-    [[ -n ${PREFIX_CACHE_MIB:-} ]] && printf '    prefix-cache-mib: %s\n' "$PREFIX_CACHE_MIB"
-    [[ -n ${ROPE_SCALING:-} ]] && printf '    rope-scaling: %s\n' "$(yaml_quote "$ROPE_SCALING")"
-    [[ -n ${EXPERT_PROFILE:-} ]] && printf '    expert-profile: %s\n' "$(yaml_quote "$EXPERT_PROFILE")"
-    [[ -n ${EXPERT_PIN_TOP:-} ]] && printf '    expert-pin-top: %s\n' "$EXPERT_PIN_TOP"
-    [[ -n ${KV_RESIDENT:-} ]] && printf '    kv-resident: %s\n' "$KV_RESIDENT"
-    [[ -n ${KV_HOST_TOKENS:-} ]] && printf '    kv-host-tokens: %s\n' "$KV_HOST_TOKENS"
-    if [[ -n ${EXTRA_YAML:-} ]]; then
-        printf '%s\n' "$EXTRA_YAML" | sed 's/^/    /'
-    fi
-}
 
 engine_resolve() {
     MODEL=${MODEL:-}
@@ -102,12 +18,6 @@ engine_resolve() {
     [[ -n $MODEL ]] || die 'MODEL=/path/to/model.rad (or an HF checkpoint directory / repo id) is required'
     [[ $PORT =~ ^[0-9]+$ ]] && ((PORT >= 1 && PORT <= 65535)) || die "PORT must be 1..65535 (got '$PORT')"
     case $TP in 1 | 2 | 3 | 4 | 8) ;; *) die "TP must be 1, 2, 3, 4 or 8 for radiance (got '$TP')" ;; esac
-    if [[ -n ${KV_DTYPE:-} ]]; then
-        case $KV_DTYPE in
-            bf16 | i8 | i6r | i4r | fp8) ;;
-            *) die "KV_DTYPE must be bf16, i8, i6r, i4r or fp8 for radiance (got '$KV_DTYPE')" ;;
-        esac
-    fi
     [[ $SERVED_NAME =~ ^[^[:space:]:]+$ ]] ||
         die "SERVED_NAME must be a YAML model id without spaces or colons (got '$SERVED_NAME')"
 
@@ -123,11 +33,12 @@ engine_resolve() {
         ((${#card_arr[@]} >= TP)) || die "CARDS lists ${#card_arr[@]} cards but TP is $TP"
     fi
 
-    if [[ $rd_mode == docker ]]; then
-        unset LD_LIBRARY_PATH PYTHONPATH
-    fi
+    [[ $rd_mode == docker ]] && unset LD_LIBRARY_PATH PYTHONPATH || true
 
-    # Config file path: deterministic per recipe unless CONFIG_OUT is given.
+    template=$RD_RECIPE_DIR/${RD_RECIPE_STEM}.yaml
+    [[ -f $template ]] || die "missing engine config $template"
+    rendered_yaml=$(rd_expand_text "$(<"$template")")
+
     if [[ -n $CONFIG_OUT ]]; then
         yaml_cfg=$CONFIG_OUT
     else
@@ -144,10 +55,7 @@ engine_resolve() {
         if [[ $MODEL == /* && ! -e $MODEL ]]; then
             die "MODEL=$MODEL does not exist"
         fi
-        mkdir -p "$(dirname "$yaml_cfg")"
-        tmp_cfg=$yaml_cfg.tmp.$$
-        render_radiance_yaml >"$tmp_cfg"
-        mv -f "$tmp_cfg" "$yaml_cfg"
+        rd_render_file "$template" "$yaml_cfg"
     fi
 
     if [[ $rd_mode == bare ]]; then
@@ -203,6 +111,5 @@ engine_resolve() {
 }
 
 plan_extra() {
-    printf '\n# --- radiance.yaml ---\n'
-    render_radiance_yaml
+    printf '\n# --- radiance.yaml (rendered) ---\n%s\n' "$rendered_yaml"
 }

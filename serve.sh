@@ -4,14 +4,15 @@
 #   ./serve.sh RECIPE=<recipe> [MODE=bare|docker] [PRINT=1] [KEY=value ...]
 #   ./serve.sh --list
 #
-# A recipe is a shell KEY=value file under recipes/<engine>/. It may source
-# shared layers under lib/<engine>/ with `source "$RD_REPO/lib/..."`.
-# Precedence, lowest to highest:
-#   shared layer < recipe < caller environment < trailing KEY=value arguments.
+# A recipe is a flat, data-only KEY=VALUE file under recipes/<engine>/ (no
+# shell syntax, no source, no expansion). Engine arguments live beside it in
+# the engine's own format: <name>.yaml for vllm-rdna and radiance, <name>.args
+# for hix2. Precedence, lowest to highest:
+#   recipe < caller environment < trailing KEY=value arguments.
 #
 # The engine is taken from the recipe path: recipes/<engine>/...
 # Each engine lives in engines/<engine>.sh and turns the resolved keys into a
-# command (and, for radiance, a config file).
+# command and rendered engine config.
 set -euo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -30,6 +31,7 @@ usage: ./serve.sh RECIPE=<recipe> [MODE=bare|docker] [PRINT=1] [KEY=value ...]
 
   RECIPE    recipes/<engine>/<family>/<model>/<name>.env, or a unique bare
             recipe name such as awq-w4a16_tp4_mtp2
+            (<name>.yaml / <name>.args beside it holds engine arguments)
   MODE      bare (default) or docker
   PRINT=1   print the resolved plan (environment, config, exact argv) and exit
   --list    list recipes on disk (optional substring FILTER)
@@ -137,51 +139,92 @@ if [[ -f $REPO/engines.lock ]]; then
     fi
 fi
 
-# --- overrides are in effect while the recipe is sourced -------------------
+# --- read the recipe as data (no shell evaluation) -------------------------
+declare -a keys=()
+declare -A manifest_val=() manifest_seen=()
+line_no=0
+while IFS= read -r line || [[ -n $line ]]; do
+    line_no=$((line_no + 1))
+    line=${line%$'\r'}
+    [[ $line =~ ^[[:space:]]*$ || $line =~ ^[[:space:]]*# ]] && continue
+    [[ $line =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] ||
+        die "$RECIPE_REL:$line_no: expected KEY=VALUE, got: $line"
+    key=${BASH_REMATCH[1]}
+    value=${BASH_REMATCH[2]}
+    if [[ $value =~ ^\"(.*)\"$ ]]; then
+        value=${BASH_REMATCH[1]}
+        value=${value//\\\"/\"}
+    elif [[ $value =~ ^\'(.*)\'$ ]]; then
+        value=${BASH_REMATCH[1]}
+    fi
+    if [[ $value == *'`'* || $value == *'$('* ]]; then
+        die "$RECIPE_REL:$line_no: shell syntax is not allowed in a recipe"
+    fi
+    manifest_val[$key]=$value
+    if [[ -z ${manifest_seen[$key]:-} ]]; then
+        manifest_seen[$key]=1
+        keys+=("$key")
+    fi
+done <"$recipe_file"
+
+# Caller environment wins over recipe values; trailing KEY=value wins over both.
+declare -A saved=()
+for key in "${keys[@]}"; do
+    if [[ -v $key ]]; then saved[$key]=${!key}; fi
+done
+for key in "${keys[@]}"; do printf -v "$key" '%s' "${manifest_val[$key]}"; done
+for key in "${!saved[@]}"; do printf -v "$key" '%s' "${saved[$key]}"; done
 for ov in "${overrides[@]}"; do
     name=${ov%%=*}
     value=${ov#*=}
     [[ $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "bad override '$ov' (expected KEY=value)"
     printf -v "$name" '%s' "$value"
+    [[ -n ${manifest_seen[$name]:-} ]] || keys+=("$name")
 done
 
-# --- chain: layers first, the recipe last ----------------------------------
-declare -a chain=()
-declare -A seen=()
-load_chain() {
-    local file=$1 parent
-    [[ -n ${seen[$file]:-} ]] && return 0
-    seen[$file]=1
-    while IFS= read -r parent; do
-        [[ -z $parent ]] || load_chain "$REPO/$parent"
-    done < <(sed -nE 's|^[[:space:]]*source[[:space:]]+"?\$RD_REPO/([^"[:space:]]+)"?.*|\1|p' "$file")
-    chain+=("$file")
+# --- rendered engine configs ------------------------------------------------
+RD_RECIPE_FILE=$recipe_file
+RD_RECIPE_DIR=$(dirname "$recipe_file")
+RD_RECIPE_STEM=$(basename "$recipe_file" .env)
+export RECIPE_REL ENGINE
+
+# Substitute ${KEY} / ${KEY:-default} in an engine config template. Lookup is
+# the resolved recipe/caller environment (no shell evaluation).
+rd_expand_text() {
+    local rest=$1 out="" prefix token name default val
+    while [[ $rest == *'${'* ]]; do
+        prefix=${rest%%'${'*}
+        out+=$prefix
+        rest=${rest#*'${'}
+        [[ $rest == *'}'* ]] || die "unterminated \${...} in template"
+        token=${rest%%'}'*}
+        rest=${rest#*'}'}
+        [[ $token =~ ^([A-Za-z_][A-Za-z0-9_]*)(:-([^}]*))?$ ]] ||
+            die "bad template token \${$token}"
+        name=${BASH_REMATCH[1]}
+        default=${BASH_REMATCH[3]-}
+        if [[ -v $name ]]; then
+            val=${!name}
+            if [[ $token == *':-'* && -z $val ]]; then val=$default; fi
+        elif [[ $token == *':-'* ]]; then
+            val=$default
+        else
+            die "template variable $name is not set (use \${$name:-default} if optional)"
+        fi
+        out+=$val
+    done
+    printf '%s%s' "$out" "$rest"
 }
-load_chain "$recipe_file"
 
-# --- snapshot the caller's values so its environment wins over recipes -----
-declare -a keys=()
-mapfile -t keys < <(
-    grep -hE '^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=' "${chain[@]}" |
-        sed -E 's/^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=.*/\1/' |
-        sort -u
-)
-declare -A saved=()
-for key in "${keys[@]}"; do
-    if [[ -v $key ]]; then saved[$key]=${!key}; fi
-done
-
-for file in "${chain[@]}"; do
-    # shellcheck disable=SC1090
-    source "$file"
-done
-for key in "${!saved[@]}"; do printf -v "$key" '%s' "${saved[$key]}"; done
-for ov in "${overrides[@]}"; do
-    name=${ov%%=*}
-    value=${ov#*=}
-    printf -v "$name" '%s' "$value"
-    keys+=("$name")
-done
+rd_render_file() {
+    local src=$1 dst=$2 text
+    text=$(<"$src")
+    text=$(rd_expand_text "$text")
+    mkdir -p "$(dirname "$dst")"
+    local tmp=$dst.tmp.$$
+    printf '%s\n' "$text" >"$tmp"
+    mv -f "$tmp" "$dst"
+}
 
 # --- export the environment knobs only ------------------------------------
 is_env_name() {

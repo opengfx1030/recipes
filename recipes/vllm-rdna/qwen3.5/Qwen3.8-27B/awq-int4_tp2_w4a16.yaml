@@ -1,0 +1,16 @@
+served-model-name: "${SERVED_NAME}"
+host: "${HOST}"
+port: ${PORT}
+tensor-parallel-size: ${TP}
+attention-backend: "RDNA_ATTN"
+dtype: "float16"
+block-size: "1024"
+max-model-len: "262144"
+max-num-seqs: "8"
+max-num-batched-tokens: "2048"
+decode-stall-budget-ms: "0"
+gpu-memory-utilization: "0.90"
+compilation-config: "{\"cudagraph_mode\":\"FULL_AND_PIECEWISE\",\"cudagraph_capture_sizes\":[1,2,4,8],\"compile_ranges_endpoints\":[]}"
+enable-prefix-caching: true
+mamba-cache-mode: "align"
+language-model-only: true

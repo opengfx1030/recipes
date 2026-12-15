@@ -1,0 +1,15 @@
+port: ${PORT}
+tensor-parallel-size: ${TP}
+dtype: "float16"
+block-size: "16"
+max-model-len: "200000"
+max-num-seqs: "6"
+max-num-batched-tokens: "2048"
+distributed-timeout-seconds: "1800"
+gpu-memory-utilization: "0.90"
+kv-cache-memory-bytes: "7000000000"
+compilation-config: "{\"cudagraph_mode\":\"FULL_AND_PIECEWISE\",\"compile_ranges_endpoints\":[]}"
+enable-prefix-caching: true
+language-model-only: true
+skip-mm-profiling: true
+trust-remote-code: true

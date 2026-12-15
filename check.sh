@@ -51,6 +51,12 @@ for file in "${files[@]}"; do
 
     [[ -f $REPO/engines/$engine.sh ]] || { fail "$rel: no engines/$engine.sh"; continue; }
     [[ -n ${lock_ref[$engine]:-} ]] || fail "$rel: engine '$engine' is not in engines.lock"
+    case $engine in
+        vllm-rdna | radiance) sidecar=${file%.env}.yaml ;;
+        hix2) sidecar=${file%.env}.args ;;
+        *) sidecar="" ;;
+    esac
+    [[ -n $sidecar && -f $sidecar ]] || fail "$rel: missing engine config ${sidecar:-?}"
 
     case $base in
         [a-z0-9]*)
@@ -75,6 +81,8 @@ for file in "${files[@]}"; do
         vllm-rdna)
             grep -q -- "--model' '/model'" "$bare" ||
                 fail "$rel: plan has no --model"
+            grep -q -- "'--config'" "$bare" ||
+                fail "$rel: plan has no --config"
             ;;
         radiance)
             grep -q '^models:$' "$bare" || fail "$rel: plan has no models:"
@@ -101,35 +109,42 @@ for file in "${files[@]}"; do
 done
 
 # --- precedence and isolation per engine -----------------------------------
+port_pattern() {
+    case $1 in
+        radiance) printf '^  port: %s$' "$2" ;;
+        vllm-rdna) printf '^port: %s$' "$2" ;;
+        hix2) printf '^--port\\n%s$' "$2" ;;
+    esac
+}
+
 check_port() {
     local engine=$1 recipe=$2 want=$3 got
-    if [[ $engine == radiance ]]; then
-        got=$(MODEL=/model PRINT=1 "$REPO/serve.sh" RECIPE="$recipe" PORT="$want" 2>&1) &&
-            grep -q "^  port: $want$" <<<"$got" ||
-            { fail "precedence ($engine): expected YAML port $want"; return; }
+    got=$(MODEL=/model PRINT=1 "$REPO/serve.sh" RECIPE="$recipe" PORT="$want" 2>&1) || return 0
+    if [[ $engine == hix2 ]]; then
+        grep -q -- "'--port' '$want'" <<<"$got" ||
+            { fail "precedence ($engine): expected --port $want"; return; }
         return 0
     fi
-    got=$(MODEL=/model PRINT=1 "$REPO/serve.sh" RECIPE="$recipe" PORT="$want" 2>&1) &&
-        grep -q -- "'--port' '$want'" <<<"$got" ||
-        { fail "precedence ($engine): expected --port $want"; return; }
+    grep -q "$(port_pattern "$engine" "$want")" <<<"$got" ||
+        { fail "precedence ($engine): expected rendered port $want"; return; }
 }
 
 check_precedence() {
     local engine=$1 recipe=$2 plan
     plan=$(MODEL=/model PORT=1999 PRINT=1 "$REPO/serve.sh" RECIPE="$recipe" 2>&1) || plan=""
-    if [[ $engine == radiance ]]; then
-        grep -q '^  port: 1999$' <<<"$plan" ||
+    if [[ $engine == hix2 ]]; then
+        grep -q -- "'--port' '1999'" <<<"$plan" ||
             fail "precedence ($engine): caller PORT did not beat the recipe"
     else
-        grep -q -- "'--port' '1999'" <<<"$plan" ||
+        grep -q "$(port_pattern "$engine" 1999)" <<<"$plan" ||
             fail "precedence ($engine): caller PORT did not beat the recipe"
     fi
     plan=$(MODEL=/model PORT=1999 PRINT=1 "$REPO/serve.sh" RECIPE="$recipe" PORT=2000 2>&1) || plan=""
-    if [[ $engine == radiance ]]; then
-        grep -q '^  port: 2000$' <<<"$plan" ||
+    if [[ $engine == hix2 ]]; then
+        grep -q -- "'--port' '2000'" <<<"$plan" ||
             fail "precedence ($engine): trailing PORT= did not beat the caller"
     else
-        grep -q -- "'--port' '2000'" <<<"$plan" ||
+        grep -q "$(port_pattern "$engine" 2000)" <<<"$plan" ||
             fail "precedence ($engine): trailing PORT= did not beat the caller"
     fi
     check_port "$engine" "$recipe" 2001
@@ -157,6 +172,21 @@ fi
 for rel in "${linked[@]}"; do
     [[ -f $REPO/$rel ]] || fail "README links missing $rel"
 done
+
+# --- engine templates: placeholders and required vars ----------------------
+plan=$(GGUF_DIR=/gguf MODEL=/model PRINT=1 "$REPO/serve.sh" RECIPE=vllm-rdna/qwen4exp/Qwen3.8-Flash-Next/gguf-q4_k_xl_tp4_mtp0 2>&1) || plan=""
+if ! grep -Fq 'gguf_dir\":\"/gguf' <<<"$plan"; then
+    fail 'gguf recipe: GGUF_DIR was not substituted'
+fi
+if GGUF_DIR= MODEL=/model PRINT=1 "$REPO/serve.sh" RECIPE=vllm-rdna/qwen4exp/Qwen3.8-Flash-Next/gguf-q4_k_xl_tp4_mtp0 >/dev/null 2>&1; then
+    fail 'gguf recipe: missing GGUF_DIR did not fail'
+fi
+plan=$(DFLASH_TOKENS=7 MODEL=/model PRINT=1 "$REPO/serve.sh" RECIPE=vllm-rdna/qwen4exp/Qwen3.8-Flash-Next/awq-w4a16_tp4_mtp2_dflash2 2>&1) || plan=""
+grep -Fq 'num_speculative_tokens\":7' <<<"$plan" ||
+    fail 'dflash2 recipe: DFLASH_TOKENS override was not substituted'
+plan=$(MODEL=/model PLE_QUANT_DIR=/nonexistent PRINT=1 "$REPO/serve.sh" RECIPE=vllm-rdna/qwen4exp/Qwen3.8-Flash-Next/awq-w4a16_tp4_mtp2 2>&1) || plan=""
+grep -q '^# ple: int4' <<<"$plan" ||
+    fail 'PLE_QUANT_DIR did not select int4 PLE'
 
 printf '%d recipes checked, %s\n' "$count" "$([[ $fail == 0 ]] && echo PASS || echo FAIL)"
 exit "$fail"

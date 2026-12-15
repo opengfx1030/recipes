@@ -1,0 +1,17 @@
+served-model-name: "${SERVED_NAME}"
+host: "${HOST}"
+port: ${PORT}
+tensor-parallel-size: ${TP}
+attention-backend: "RDNA_ATTN"
+dtype: "float16"
+max-model-len: "262144"
+max-num-seqs: "8"
+max-num-batched-tokens: "4096"
+gpu-memory-utilization: "0.955"
+compilation-config: "{\"mode\":0,\"cudagraph_mode\":\"FULL_AND_PIECEWISE\",\"compile_ranges_endpoints\":[],\"decode_cudagraph_capture_request_sizes\":[1,2,3,4,6,8],\"prefill_cudagraph_capture_token_sizes\":[6,16,48]}"
+speculative-config: "{\"method\":\"dfly\",\"num_speculative_tokens\":${DFLY_TOKENS:-5}}"
+enable-prefix-caching: true
+language-model-only: true
+skip-mm-profiling: true
+trust-remote-code: true
+no-enable-extensible-kv-cache: true

@@ -1,102 +1,36 @@
 #!/usr/bin/env bash
-# vllm-rdna engine adapter: resolves a recipe into the vLLM environment and
-# `vllm serve` argv.
+# vllm-rdna engine adapter: resolves runtime env and runs vLLM with its native
+# `--config <recipe>.yaml` serve config (bare or container).
 
 ENGINE_DEFAULT_IMAGE=${LOCK_IMAGE:-ghcr.io/opengfx1030/vllm-rdna:nightly}
 
 engine_resolve() {
     MODEL=${MODEL:-}
     SERVED_NAME=${SERVED_NAME:-}
-    SEQS=${SEQS:-8}
-    MAXBAT=${MAXBAT:-}
-    if [[ -z $MAXBAT ]]; then
-        # A prefill chunk ends on a mamba state block boundary: the attention page
-        # is 1024 tokens for FP16 KV, 2048 for packed KV + FP16 SSM, 3072 for
-        # packed KV + FP32 SSM. Two blocks per step keeps two requests prefilling.
-        case ${EXTRA_ARGS:-} in
-            *int4_fp16_block*)
-                if [[ ${EXTRA_ARGS:-} == *"--mamba-ssm-cache-dtype float16"* ]]; then
-                    MAXBAT=4096
-                else
-                    MAXBAT=6144
-                fi
-                ;;
-            *) MAXBAT=2048 ;;
-        esac
-    fi
-    MAXLEN=${MAXLEN:-}
-    MIN_MAXLEN=${MIN_MAXLEN:-}
-    KV=${KV:-}
-    GMEM=${GMEM:-}
     HOST=${HOST-127.0.0.1}
     PORT=${PORT:-18094}
     TP=${TP:-4}
     PP=${PP:-1}
     PP_PARTITION=${PP_PARTITION:-}
-    BLOCK_SIZE=${BLOCK_SIZE:-}
-    LPTH=${LPTH:-}
-    PREFILL_INTERVAL=${PREFILL_INTERVAL:-}
-    DIST_TIMEOUT=${DIST_TIMEOUT:-}
     SERVE_ENTRY=${SERVE_ENTRY:-cli}
-    COMPILE_MODE=${COMPILE_MODE:-}
-    CG_MODE=${CG_MODE:-FULL_AND_PIECEWISE}
-    CG_CAPTURE_SIZES=${CG_CAPTURE_SIZES:-1}
-    CG_EXTRA=${CG_EXTRA:-}
-    COMPILATION_CONFIG=${COMPILATION_CONFIG:-}
-    EAGER=${EAGER:-0}
     TUNED_CONFIG=${TUNED_CONFIG:-0}
-    ATTN=${ATTN:-fa}
-    FEATURES=${FEATURES:-}
+    TUNABLEOP=${TUNABLEOP:-1}
     REQUIRED_VARS=${REQUIRED_VARS:-}
-    MTP=${MTP:-0}
-    EXTRA_ARGS=${EXTRA_ARGS:-}
-    SPEC_CONFIG=${SPEC_CONFIG:-}
-    CG_SIZES=${CG_SIZES:-}
-    REPLAYSSM_STATE_DTYPE=${REPLAYSSM_STATE_DTYPE:-}
-    ENABLE_PREFIX_CACHING=${ENABLE_PREFIX_CACHING:-1}
-    LIMIT_MM_PER_PROMPT=${LIMIT_MM_PER_PROMPT:-'{"image":1}'}
-    MM_PROCESSOR_KWARGS=${MM_PROCESSOR_KWARGS:-'{"max_pixels":1605632}'}
     PLE=${PLE:-}
     PLE_QUANT_DIR=${PLE_QUANT_DIR:-${VLLM_PLE_QUANT_DIR:-}}
     PCI_BUSES=${PCI_BUSES:-}
-    P2P=${P2P:-1}
-    ALLOC_CONF=${ALLOC_CONF:-}
-    W4A8=${W4A8:-}
-    RDNA_AR=${RDNA_AR:-}
     RUST_FRONTEND=${RUST_FRONTEND:-0}
-    MTP_DYNAMIC_MODE=${MTP_DYNAMIC_MODE:-static}
-    MTP_DYNAMIC_SCHEDULE=${MTP_DYNAMIC_SCHEDULE:-}
-    MTP_ADAPTIVE_OPTIONS=${MTP_ADAPTIVE_OPTIONS:-'{}'}
-    CG_PREFILL_SIZES=${CG_PREFILL_SIZES:-}
-    CG_DECODE_REQ_SIZES=${CG_DECODE_REQ_SIZES:-}
-    DECODE_STALL_MS=${DECODE_STALL_MS:-}
-    DECODE_SHARE=${DECODE_SHARE:-}
-    DECODE_STALL_MAX_OVERHEAD=${DECODE_STALL_MAX_OVERHEAD:-}
-    DECODE_STALL_FIT_ALL=${DECODE_STALL_FIT_ALL:-}
-    # Legacy env spellings stay accepted; the CLI keys win and reach the child.
-    DECODE_STALL_MS=${DECODE_STALL_MS:-${VLLM_RDNA_DECODE_STALL_MS:-}}
-    DECODE_SHARE=${DECODE_SHARE:-${VLLM_RDNA_DECODE_SHARE:-}}
-    DECODE_STALL_MAX_OVERHEAD=${DECODE_STALL_MAX_OVERHEAD:-${VLLM_DECODE_STALL_MAX_OVERHEAD:-}}
-    DECODE_STALL_FIT_ALL=${DECODE_STALL_FIT_ALL:-${VLLM_DECODE_STALL_FIT_ALL:-}}
-    unset VLLM_RDNA_DECODE_STALL_MS VLLM_RDNA_DECODE_SHARE \
-        VLLM_DECODE_STALL_MAX_OVERHEAD VLLM_DECODE_STALL_FIT_ALL
     IMAGE=${IMAGE:-$ENGINE_DEFAULT_IMAGE}
 
-    # --- checks ------------------------------------------------------------
     [[ -n $MODEL ]] || die 'MODEL=/path/to/checkpoint is required'
     for rv in $REQUIRED_VARS; do
-        [[ -n ${!rv:-} ]] || die "$rv is required by recipe '$(basename "$RECIPE_FILE")'"
+        [[ -n ${!rv:-} ]] || die "$rv is required by recipe '$(basename "$RD_RECIPE_FILE")'"
     done
-    [[ -n $KV || -n $GMEM ]] || die 'recipe sets neither KV nor GMEM'
-    [[ $KV != auto || -n $GMEM ]] || die 'KV=auto needs GMEM=<fraction>'
-    if [[ -n $MIN_MAXLEN && -n $MAXLEN ]] && ((MAXLEN < MIN_MAXLEN)); then
-        die "MAXLEN=$MAXLEN is below the $MIN_MAXLEN floor required by this recipe"
-    fi
-
-    # --- recipe aliases ----------------------------------------------------
-    # W4A8 and RDNA_AR are the recipe-facing names; the env vars stay overridable.
-    [[ -n ${W4A8:-} ]] && export VLLM_RDNA2_W4A8_SDOT4=${VLLM_RDNA2_W4A8_SDOT4:-$W4A8}
-    [[ -n ${RDNA_AR:-} ]] && export VLLM_RDNA_AR=${VLLM_RDNA_AR:-$RDNA_AR}
+    [[ $PORT =~ ^[0-9]+$ ]] && ((PORT >= 1 && PORT <= 65535)) ||
+        die "PORT must be 1..65535 (got '$PORT')"
+    [[ $TP =~ ^[0-9]+$ && $TP -ge 1 ]] || die "TP must be a positive integer (got '$TP')"
+    [[ $PP =~ ^[0-9]+$ && $PP -ge 1 ]] || die "PP must be a positive integer (got '$PP')"
+    [[ -n $PP_PARTITION ]] && export VLLM_PP_LAYER_PARTITION=$PP_PARTITION
 
     # --- PLE n-gram table --------------------------------------------------
     if [[ -z $PLE ]]; then
@@ -108,9 +42,10 @@ engine_resolve() {
             PLE=bf16
         fi
     fi
+    engram_disk=0
     case $PLE in
         bf16)
-            unset VLLM_PLE_QUANT_DIR VLLM_PLE_CPU_OFFLOAD
+            unset VLLM_PLE_QUANT_DIR VLLM_PLE_CPU_OFFLOAD || true
             PLE_QUANT_DIR=
             ;;
         int4 | int4-disk)
@@ -123,44 +58,21 @@ engine_resolve() {
                 export VLLM_PLE_CPU_OFFLOAD=1
                 export VLLM_PLE_OFFLOAD_READY_TIMEOUT=${VLLM_PLE_OFFLOAD_READY_TIMEOUT:-3600}
             else
-                unset VLLM_PLE_CPU_OFFLOAD
+                unset VLLM_PLE_CPU_OFFLOAD || true
             fi
             ;;
         exl3 | hi2-disk)
-            unset VLLM_PLE_QUANT_DIR
+            unset VLLM_PLE_QUANT_DIR || true
             PLE_QUANT_DIR=
             export VLLM_PLE_CPU_OFFLOAD=1
             export VLLM_PLE_OFFLOAD_READY_TIMEOUT=${VLLM_PLE_OFFLOAD_READY_TIMEOUT:-3600}
             ;;
         engram-disk)
-            unset VLLM_PLE_QUANT_DIR VLLM_PLE_CPU_OFFLOAD
+            unset VLLM_PLE_QUANT_DIR VLLM_PLE_CPU_OFFLOAD || true
             PLE_QUANT_DIR=
             engram_disk=1
             ;;
         *) die "PLE must be bf16, int4, int4-disk, exl3, hi2-disk or engram-disk (got '$PLE')" ;;
-    esac
-    engram_disk=${engram_disk:-0}
-
-    # P2P=0 disables PCIe peer-to-peer entirely (rdna_ar off, RCCL over SHM).
-    case $P2P in
-        1) ;;
-        0) export VLLM_RDNA_AR=0 NCCL_P2P_DISABLE=1 ;;
-        *) die "P2P must be 1 or 0 (got '$P2P')" ;;
-    esac
-
-    # PLE offload has to be known before ALLOC_CONF=auto is resolved.
-    case $ALLOC_CONF in
-        false) export PYTORCH_CUDA_ALLOC_CONF=${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:False} ;;
-        true) export PYTORCH_CUDA_ALLOC_CONF=${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True} ;;
-        auto)
-            if [[ ${VLLM_PLE_CPU_OFFLOAD:-0} == 1 ]]; then
-                export PYTORCH_CUDA_ALLOC_CONF=${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:False}
-            else
-                export PYTORCH_CUDA_ALLOC_CONF=${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}
-            fi
-            ;;
-        "") ;;
-        *) die "ALLOC_CONF must be false, true or auto (got '$ALLOC_CONF')" ;;
     esac
 
     # --- runtime defaults shared by both modes -----------------------------
@@ -179,9 +91,6 @@ engine_resolve() {
     gpu_line="HIP_VISIBLE_DEVICES=${HIP_VISIBLE_DEVICES:-${GPUIDS:-0,1,2,3}}"
     tunableop_line="resolved at launch"
 
-    # PCI_BUSES -> HIP indices (rank order). Buses survive card/riser moves; a HIP
-    # index does not. Needs a python with torch on this host, so it runs for both
-    # modes from $VENV when that exists.
     if [[ -n $PCI_BUSES && $hip_explicit == 0 ]]; then
         read -r -a buses <<<"${PCI_BUSES//,/ }"
         ((${#buses[@]} == TPP)) || die "PCI_BUSES lists ${#buses[@]} GPUs but TP*PP is $TPP"
@@ -267,8 +176,7 @@ PY
         TORCH_EXTENSIONS_DIR=${TORCH_EXTENSIONS_DIR:-$RD_CACHE_DIR/vllm-rdna/extensions}
         export TRITON_CACHE_DIR TORCHINDUCTOR_CACHE_DIR TORCH_EXTENSIONS_DIR
     else
-        # The image carries its own runtime paths; never forward the host's.
-        unset PYTHONPATH LD_LIBRARY_PATH
+        unset PYTHONPATH LD_LIBRARY_PATH || true
         source_dir=${source_dir:-/src/vllm}
         if [[ $TUNED_CONFIG == 1 ]]; then
             export VLLM_TUNED_CONFIG_FOLDER=${VLLM_TUNED_CONFIG_FOLDER:-/src/vllm/tuned-moe}
@@ -282,71 +190,20 @@ PY
         fi
     fi
 
-    # --- attention backend -------------------------------------------------
-    attention_backend=""
-    case $ATTN in
-        fa)
-            export VLLM_USE_RDNA2_FA=1
-            export VLLM_FA_RDNA2_GQA_DECODE=${VLLM_FA_RDNA2_GQA_DECODE:-1}
-            unset FLASH_ATTENTION_TRITON_AMD_ENABLE || true
-            attention_backend=RDNA_ATTN
-            ;;
-        triton)
-            export VLLM_USE_RDNA2_FA=0
-            export FLASH_ATTENTION_TRITON_AMD_ENABLE=TRUE
-            attention_backend=TRITON_ATTN
-            ;;
-        none | off) ;;
-        *) die "ATTN must be fa, triton or none (got '$ATTN')" ;;
-    esac
-
-    # --- speculative decoding and capture ladder ---------------------------
-    declare -a spec_args=()
-    capture_sizes=${CG_SIZES:-'[1,2,4,8]'}
-    if [[ $MTP != 0 ]]; then
-        spec_extra=""
-        case $MTP_DYNAMIC_MODE in
-            static)
-                [[ -n $MTP_DYNAMIC_SCHEDULE ]] &&
-                    spec_extra+=",\"num_speculative_tokens_per_batch_size\":$MTP_DYNAMIC_SCHEDULE"
-                ;;
-            adaptive)
-                spec_extra+=",\"num_speculative_tokens_per_batch_size\":[[1,${SEQS:-8},$MTP]]"
-                spec_extra+=",\"speculator_options\":{\"adaptive_k\":$MTP_ADAPTIVE_OPTIONS}"
-                ;;
-            *) die "MTP_DYNAMIC_MODE must be 'static' or 'adaptive' (got '$MTP_DYNAMIC_MODE')" ;;
-        esac
-        spec_args=(--speculative-config "{\"method\":\"mtp\",\"num_speculative_tokens\":$MTP,\"use_local_argmax_reduction\":true$spec_extra}")
-        width=$((MTP + 1))
-        sizes=""
-        for mult in 1 2 4 8; do sizes="$sizes$((width * mult)),"; done
-        capture_sizes=${CG_SIZES:-"[${sizes%,}]"}
-    fi
-    if [[ -n ${SPEC_CONFIG:-} ]]; then
-        spec_args=(--speculative-config "$SPEC_CONFIG")
-    fi
-
-    # --- compilation -------------------------------------------------------
-    if [[ $EAGER == 1 ]]; then
-        comp_config=""
-    elif [[ -n $COMPILATION_CONFIG ]]; then
-        comp_config=$COMPILATION_CONFIG
+    # --- native vLLM serve config -----------------------------------------
+    cfg_template=$RD_RECIPE_DIR/${RD_RECIPE_STEM}.yaml
+    [[ -f $cfg_template ]] || die "missing engine config $cfg_template"
+    tag=${RECIPE_REL#recipes/$ENGINE/}
+    tag=${tag%.env}
+    tag=${tag//\//_}
+    cfg=${CONFIG_OUT:-$RD_CACHE_DIR/vllm-rdna/$tag.yaml}
+    if [[ $cfg != /* ]]; then cfg=$PWD/$cfg; fi
+    if ((rd_print == 0)); then
+        rd_render_file "$cfg_template" "$cfg"
     else
-        comp_config="{"
-        [[ -n $COMPILE_MODE ]] && comp_config+="\"mode\":$COMPILE_MODE,"
-        comp_config+="\"cudagraph_mode\":\"$CG_MODE\""
-        if [[ -n $CG_PREFILL_SIZES || -n $CG_DECODE_REQ_SIZES ]]; then
-            [[ -n $CG_PREFILL_SIZES ]] &&
-                comp_config+=",\"prefill_cudagraph_capture_token_sizes\":$CG_PREFILL_SIZES"
-            [[ -n $CG_DECODE_REQ_SIZES ]] &&
-                comp_config+=",\"decode_cudagraph_capture_request_sizes\":$CG_DECODE_REQ_SIZES"
-        elif [[ $CG_CAPTURE_SIZES == 1 ]]; then
-            comp_config+=",\"cudagraph_capture_sizes\":$capture_sizes"
-        fi
-        comp_config+="$CG_EXTRA}"
+        rendered_cfg=$(rd_expand_text "$(<"$cfg_template")")
     fi
 
-    # --- command -----------------------------------------------------------
     case $SERVE_ENTRY in
         cli) py_args=(-m vllm.entrypoints.cli.main serve) ;;
         api) py_args=(-m vllm.entrypoints.openai.api_server) ;;
@@ -363,99 +220,35 @@ PY
         fi
     fi
 
-    cmd=("${py_args[@]}" --model "$MODEL")
-    [[ -n $SERVED_NAME ]] && cmd+=(--served-model-name "$SERVED_NAME")
-    [[ -n $HOST ]] && cmd+=(--host "$HOST")
-    cmd+=(--port "$PORT")
-    [[ -n $attention_backend ]] && cmd+=(--attention-backend "$attention_backend")
-    cmd+=(--tensor-parallel-size "$TP" --dtype float16)
-    ((PP > 1)) && cmd+=(--pipeline-parallel-size "$PP")
-    [[ -n $PP_PARTITION ]] && export VLLM_PP_LAYER_PARTITION=$PP_PARTITION
-    [[ -n $BLOCK_SIZE ]] && cmd+=(--block-size "$BLOCK_SIZE")
-    [[ -n $REPLAYSSM_STATE_DTYPE ]] && cmd+=(--replayssm-state-dtype "$REPLAYSSM_STATE_DTYPE")
-    [[ -n $MAXLEN ]] && cmd+=(--max-model-len "$MAXLEN")
-    cmd+=(--max-num-seqs "$SEQS" --max-num-batched-tokens "$MAXBAT")
-    [[ -n $LPTH ]] && cmd+=(--long-prefill-token-threshold "$LPTH")
-    [[ -n $PREFILL_INTERVAL ]] && cmd+=(--prefill-schedule-interval "$PREFILL_INTERVAL")
-    [[ -n $DECODE_STALL_MS ]] && cmd+=(--decode-stall-budget-ms "$DECODE_STALL_MS")
-    [[ -n $DECODE_SHARE ]] && cmd+=(--decode-time-share "$DECODE_SHARE")
-    [[ -n $DECODE_STALL_MAX_OVERHEAD ]] && cmd+=(--decode-stall-max-overhead "$DECODE_STALL_MAX_OVERHEAD")
-    case ${DECODE_STALL_FIT_ALL,,} in
-        1 | true) cmd+=(--decode-stall-fit-all) ;;
-        0 | false) cmd+=(--no-decode-stall-fit-all) ;;
-        "") ;;
-        *) die "DECODE_STALL_FIT_ALL must be 1, 0, true, false or empty (got '$DECODE_STALL_FIT_ALL')" ;;
-    esac
-    [[ -n $DIST_TIMEOUT ]] && cmd+=(--distributed-timeout-seconds "$DIST_TIMEOUT")
-    [[ -n $GMEM ]] && cmd+=(--gpu-memory-utilization "$GMEM")
-    [[ $KV != auto ]] && cmd+=(--kv-cache-memory-bytes "$KV")
-    if [[ $EAGER == 1 ]]; then
-        cmd+=(--enforce-eager)
-    elif [[ -n $comp_config ]]; then
-        cmd+=(--compilation-config "$comp_config")
+    args=(--model "$MODEL" --config "$cfg")
+    if [[ ${TOKENIZER_COMPAT:-0} == 1 && -d $MODEL/tokenizer-compat ]]; then
+        args+=(--tokenizer "$MODEL/tokenizer-compat")
     fi
-    ((${#spec_args[@]})) && cmd+=("${spec_args[@]}")
-
     if [[ $engram_disk == 1 ]]; then
-        cmd+=(--engram-config '{"disk_offload":true}')
+        args+=(--engram-config '{"disk_offload":true}')
     fi
 
-    for feat in $FEATURES; do
-        case $feat in
-            trust-remote-code) cmd+=(--trust-remote-code) ;;
-            prefix-caching)
-                if [[ ${ENABLE_PREFIX_CACHING:-1} != 0 ]]; then
-                    cmd+=(--enable-prefix-caching)
-                else
-                    cmd+=(--no-enable-prefix-caching)
-                fi
-                ;;
-            prompt-tokens-details) cmd+=(--enable-prompt-tokens-details) ;;
-            auto-tool) cmd+=(--enable-auto-tool-choice --tool-call-parser qwen3_coder) ;;
-            reasoning) cmd+=(--reasoning-parser qwen3) ;;
-            expert-parallel) cmd+=(--enable-expert-parallel) ;;
-            language-model-only) cmd+=(--language-model-only) ;;
-            skip-mm-profiling) cmd+=(--skip-mm-profiling) ;;
-            mamba-align) cmd+=(--mamba-cache-mode align) ;;
-            vision-cap)
-                cmd+=(--limit-mm-per-prompt "$LIMIT_MM_PER_PROMPT")
-                cmd+=(--mm-processor-kwargs "$MM_PROCESSOR_KWARGS")
-                ;;
-            *) die "unknown FEATURES token '$feat' in recipe '$(basename "$RECIPE_FILE")'" ;;
-        esac
-    done
-    if [[ -n ${EXTRA_ARGS:-} ]]; then
-        read -r -a extra <<<"$EXTRA_ARGS"
-        cmd+=("${extra[@]}")
-    fi
-
-    # --- outputs -----------------------------------------------------------
     plan_notes=(
         "tunableop: $tunableop_line"
         "entry: $SERVE_ENTRY"
         "ple: $PLE${PLE_QUANT_DIR:+ ($PLE_QUANT_DIR)}"
         "gpus: $gpu_line"
+        "config: $cfg"
     )
-
     engine_env_names=(
         LD_LIBRARY_PATH ROCM_HOME ROCM_PATH HIP_PATH HIP_ROOT_DIR PYTHONPATH
         HF_HUB_OFFLINE TRANSFORMERS_OFFLINE HF_TOKEN HF_HOME HIP_VISIBLE_DEVICES
         VLLM_WORKER_MULTIPROC_METHOD GPU_MAX_HW_QUEUES ROCPROFILER_REGISTER_ENABLED
         VLLM_ROCM_USE_AITER VLLM_ROCM_USE_AITER_MOE TORCH_BLAS_PREFER_HIPBLASLT
         VLLM_BATCH_INVARIANT TRITON_CACHE_DIR TORCHINDUCTOR_CACHE_DIR TORCH_EXTENSIONS_DIR
-        VLLM_USE_RDNA2_FA VLLM_FA_RDNA2_GQA_DECODE VLLM_FA_RDNA2_GQA_MODE
-        FLASH_ATTENTION_TRITON_AMD_ENABLE
         PYTORCH_TUNABLEOP_ENABLED PYTORCH_TUNABLEOP_TUNING PYTORCH_TUNABLEOP_HIPBLASLT_ENABLED
         PYTORCH_TUNABLEOP_FILENAME VLLM_TUNED_CONFIG_FOLDER VLLM_PLE_CPU_OFFLOAD
         VLLM_PLE_OFFLOAD_READY_TIMEOUT VLLM_PLE_QUANT_DIR VLLM_PP_LAYER_PARTITION
         PYTORCH_CUDA_ALLOC_CONF VLLM_USE_RUST_FRONTEND VLLM_RUST_FRONTEND_PATH
-        VLLM_RDNA2_W4A8_SDOT4 VLLM_RDNA_AR VLLM_RDNA_AR_TWOSHOT_KB
-        VLLM_INKLING2_LOOPCD_ALPHA VLLM_INKLING2_LOOPCD_MODE VLLM_INKLING2_LOOPCD_ADAPTIVE
-        VLLM_INKLING2_LOOPCD_BETA VLLM_INKLING2_LOOPCD_BLEND_BLOCKS VLLM_INKLING2_LOOPCD_WEAK_PASS
     )
 
     if [[ $rd_mode == bare ]]; then
-        run_cmd=("$runtime/bin/python" "${cmd[@]}")
+        run_cmd=("$runtime/bin/python" "${py_args[@]}" "${args[@]}")
         RUN_CWD=${RUN_CWD:-$RD_CACHE_DIR/vllm-rdna/run}
     else
         docker_prefix=(
@@ -468,6 +261,7 @@ PY
             --entrypoint python
         )
         [[ -d $MODEL ]] && docker_prefix+=(-v "$MODEL:$MODEL:ro")
+        docker_prefix+=(-v "$cfg:$cfg:ro")
         if [[ -n ${GGUF_DIR:-} && -d $GGUF_DIR ]]; then
             docker_prefix+=(-v "$GGUF_DIR:$GGUF_DIR:ro")
         fi
@@ -482,6 +276,10 @@ PY
             docker_prefix+=("${docker_extra[@]}")
         fi
         docker_image=$IMAGE
-        docker_cmd=("${cmd[@]}")
+        docker_cmd=("${py_args[@]}" "${args[@]}")
     fi
+}
+
+plan_extra() {
+    printf '\n# --- vllm config (rendered) ---\n%s\n' "$rendered_cfg"
 }

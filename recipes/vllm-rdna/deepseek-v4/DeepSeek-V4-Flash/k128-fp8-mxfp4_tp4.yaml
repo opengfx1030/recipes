@@ -1,0 +1,15 @@
+served-model-name: "${SERVED_NAME}"
+host: "${HOST}"
+port: ${PORT}
+tensor-parallel-size: ${TP}
+dtype: "float16"
+max-model-len: "32768"
+max-num-seqs: "8"
+max-num-batched-tokens: "2048"
+gpu-memory-utilization: "0.90"
+kv-cache-memory-bytes: "6000000000"
+compilation-config: "{\"cudagraph_mode\":\"FULL_AND_PIECEWISE\",\"compile_ranges_endpoints\":[]}"
+language-model-only: true
+skip-mm-profiling: true
+trust-remote-code: true
+kv-cache-dtype: "fp8"

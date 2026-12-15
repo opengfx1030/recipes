@@ -1,0 +1,15 @@
+server:
+  host: "${HOST}"
+  port: ${PORT}
+cards: [${CARDS}]
+models:
+  ${SERVED_NAME}:
+    model: "${MODEL}"
+    tp: ${TP}
+    max-model-len: 262144
+    max-num-seqs: 8
+    max-num-batched-tokens: 2048
+    kv-cache-dtype: i4r
+    num-speculative-tokens: 3
+    draft-coupling: true
+    prefix-cache-mib: 4096
