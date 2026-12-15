@@ -149,16 +149,13 @@ for probe in vllm-rdna/qwen4exp/Qwen3.8-Flash-Next/awq-w4a16_tp4_mtp0 \
     fi
 done
 
-# --- README index must list exactly the recipes on disk --------------------
-mapfile -t indexed < <(awk '{ if (substr($0,1,2) != "| ") next
-    n = index($0, "\140"); if (!n) next
-    rest = substr($0, n + 1); m = index(rest, "\140"); if (!m) next
-    p = substr(rest, 1, m - 1); if (p ~ /\//) print p }' "$REPO/README.md")
-if ((${#indexed[@]} != count)); then
-    fail "README index lists ${#indexed[@]} recipes, $count on disk"
+# --- README must link every recipe on disk --------------------------------
+mapfile -t linked < <(grep -o '](recipes/[^)]*)' "$REPO/README.md" | sed 's/^](//; s/)$//')
+if ((${#linked[@]} != count)); then
+    fail "README links ${#linked[@]} recipes, $count on disk"
 fi
-for rel in "${indexed[@]}"; do
-    [[ -f $REPO/recipes/$rel.env ]] || fail "README index cites missing recipes/$rel.env"
+for rel in "${linked[@]}"; do
+    [[ -f $REPO/$rel ]] || fail "README links missing $rel"
 done
 
 printf '%d recipes checked, %s\n' "$count" "$([[ $fail == 0 ]] && echo PASS || echo FAIL)"
