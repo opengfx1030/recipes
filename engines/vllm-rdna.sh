@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # vllm-rdna engine adapter: resolves a recipe into the vLLM environment and
-# `vllm serve` argv. The resolved plan mirrors opengfx1030/vllm-rdna's own
-# launcher (checked by check-upstream.sh).
+# `vllm serve` argv.
 
 ENGINE_DEFAULT_IMAGE=${LOCK_IMAGE:-ghcr.io/opengfx1030/vllm-rdna:nightly}
 
