@@ -1,0 +1,6 @@
+# Validated engine revisions and default container images.
+# Tab-separated: engine, repository, pinned ref (branch@commit), default image.
+# Bump a row only after the recipes for that engine are re-verified against it.
+vllm-rdna	https://github.com/opengfx1030/vllm-rdna	rdna_extras@4569f249bdfbecd2959912cdd384e5a457fbafca	ghcr.io/opengfx1030/vllm-rdna:nightly
+radiance	https://github.com/opengfx1030/radiance	gfx1030@eaf88588b533b97d27397fc7a83828e5bbf77e7b	ghcr.io/opengfx1030/radiance:gfx1030
+hix2	https://github.com/BlivionIaG/hix2	main@a57b826812c0ce2486049a0d96d28c53e0c343b8	ghcr.io/blivioniag/hix2:latest
