@@ -31,8 +31,7 @@ Docs: [radiance GUIDE](https://github.com/opengfx1030/radiance/blob/gfx1030/docs
 
 | Model | Use case | Recipe |
 | --- | --- | --- |
-| Qwen3.8-Flash-Next | 4 GPUs, plain decode | [awq-w4a16_tp4_mtp0](recipes/vllm-rdna/qwen4exp/Qwen3.8-Flash-Next/awq-w4a16_tp4_mtp0.env) |
-| Qwen3.8-Flash-Next | 4 GPUs, tool/reasoning parsers, 6 seqs | [awq-w4a16_tp4_mtp0_agentic](recipes/vllm-rdna/qwen4exp/Qwen3.8-Flash-Next/awq-w4a16_tp4_mtp0_agentic.env) |
+| Qwen3.8-Flash-Next | 4 GPUs, tool/reasoning parsers, 6 seqs, vision | [awq-w4a16_tp4_mtp0](recipes/vllm-rdna/qwen4exp/Qwen3.8-Flash-Next/awq-w4a16_tp4_mtp0.env) |
 | Qwen3.8-Flash-Next | 4 GPUs, MTP2, W4A8 prefill | [awq-w4a16_tp4_mtp2](recipes/vllm-rdna/qwen4exp/Qwen3.8-Flash-Next/awq-w4a16_tp4_mtp2.env) |
 | Qwen3.8-Flash-Next | 4 GPUs, DFlash2 drafter | [awq-w4a16_tp4_mtp2_dflash2](recipes/vllm-rdna/qwen4exp/Qwen3.8-Flash-Next/awq-w4a16_tp4_mtp2_dflash2.env) |
 | Qwen3.8-Flash-Next | 4 GPUs, LeapQuant GDN state | [awq-w4a16_tp4_mtp2_leapquant](recipes/vllm-rdna/qwen4exp/Qwen3.8-Flash-Next/awq-w4a16_tp4_mtp2_leapquant.env) |
@@ -108,5 +107,4 @@ Docs: [radiance GUIDE](https://github.com/opengfx1030/radiance/blob/gfx1030/docs
   hix2 `GPUS` (hix2's own index list, not a HIP filter).
 - Docker mounts local `MODEL` read-only and passes `/dev/kfd`, `/dev/dri`,
   video/render groups, seccomp unconfined, host networking.
-- Check: `./check.sh` (all recipes, both modes); `./check-upstream.sh`
-  (vllm-rdna argv/env parity vs pinned fork launcher; `--tree PATH` offline).
+- Check: `./check.sh` (all recipes, both modes, precedence and isolation).
